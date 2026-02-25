@@ -459,7 +459,7 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Auto-suggest as user types
+  // Auto-suggest as user types (only when autocomplete is available)
   useEffect(() => {
     if (activeTab === 'marine' || activeTab === 'location') return;
     if (searchQuery.length < 2) {
@@ -472,14 +472,20 @@ export default function App() {
     suggestTimeout.current = setTimeout(async () => {
       try {
         const result = await lookupLocation(searchQuery);
-        if (result.results) {
+        // autocomplete returns results array
+        if (result && result.results && Array.isArray(result.results)) {
           setSuggestions(result.results.slice(0, 5));
-          setShowSuggestions(true);
+          setShowSuggestions(result.results.length > 0);
+        } else {
+          setSuggestions([]);
+          setShowSuggestions(false);
         }
       } catch {
-        // silently fail suggestions
+        // Silently fail - autocomplete may not be available on free plan
+        setSuggestions([]);
+        setShowSuggestions(false);
       }
-    }, 500);
+    }, 600);
 
     return () => clearTimeout(suggestTimeout.current);
   }, [searchQuery, activeTab]);
@@ -499,10 +505,10 @@ export default function App() {
   const handleSelectLocationForWeather = useCallback((coords, name) => {
     setSearchQuery(coords);
     setActiveTab('current');
-    // Auto-trigger search
+    // Auto-trigger search after state updates settle
     setTimeout(() => {
       document.getElementById('search-submit-btn')?.click();
-    }, 100);
+    }, 200);
   }, []);
 
   const handleSearch = useCallback(async () => {
@@ -570,7 +576,13 @@ export default function App() {
           break;
       }
     } catch (err) {
-      const message = err.message || 'An unexpected error occurred.';
+      let message = err.message || 'An unexpected error occurred.';
+      // Make error messages more user-friendly
+      if (message.includes('Proxy error') || message.includes('Failed to fetch')) {
+        message = 'Network error: Could not reach the weather service. Please check your internet connection and try again.';
+      } else if (message.toLowerCase().includes('access restricted') || message.toLowerCase().includes('https access')) {
+        message = 'API access error: This endpoint may require a higher subscription plan.';
+      }
       setError(message);
       addToast(message, 'error');
     } finally {

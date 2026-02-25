@@ -1,12 +1,40 @@
 // WeatherStack API Service
-// Base URL: https://api.weatherstack.com
+// Base URL: http://api.weatherstack.com (HTTP only on free plan)
 // API Key: 887a68fc5d1c79bff8d80a40d0b7585a
 
 const API_KEY = '887a68fc5d1c79bff8d80a40d0b7585a';
-const BASE_URL = 'https://api.weatherstack.com';
+// Weatherstack free plan only supports HTTP (not HTTPS)
+const BASE_URL = 'http://api.weatherstack.com';
 
-// CORS proxy to bypass browser restrictions (common for Weatherstack free tier)
-const CORS_PROXY = 'https://api.allorigins.win/get?url=';
+// CORS proxy options - try multiple for reliability
+const CORS_PROXIES = [
+    'https://corsproxy.io/?',
+    'https://api.allorigins.win/get?url=',
+];
+
+async function fetchWithProxy(targetUrl, proxyUrl) {
+    const isAllOrigins = proxyUrl.includes('allorigins');
+
+    if (isAllOrigins) {
+        const response = await fetch(proxyUrl + encodeURIComponent(targetUrl));
+        if (!response.ok) throw new Error(`Proxy error ${response.status}`);
+        const proxyData = await response.json();
+        const data = JSON.parse(proxyData.contents);
+        if (data.success === false) {
+            throw new Error(data.error?.info || 'API error occurred');
+        }
+        return data;
+    } else {
+        // corsproxy.io: returns the raw response
+        const response = await fetch(proxyUrl + encodeURIComponent(targetUrl));
+        if (!response.ok) throw new Error(`Proxy error ${response.status}`);
+        const data = await response.json();
+        if (data.success === false) {
+            throw new Error(data.error?.info || 'API error occurred');
+        }
+        return data;
+    }
+}
 
 async function fetchWeather(endpoint, params) {
     const searchParams = new URLSearchParams({
@@ -16,31 +44,24 @@ async function fetchWeather(endpoint, params) {
 
     const targetUrl = `${BASE_URL}/${endpoint}?${searchParams.toString()}`;
 
-    try {
-        // Try direct first (works if CORS is allowed)
-        const response = await fetch(targetUrl);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        if (data.success === false) {
-            throw new Error(data.error?.info || 'API error occurred');
-        }
-        return data;
-    } catch (err) {
-        // Fallback via CORS proxy
+    // Try each CORS proxy in order
+    let lastError = null;
+    for (const proxy of CORS_PROXIES) {
         try {
-            const proxyUrl = CORS_PROXY + encodeURIComponent(targetUrl);
-            const proxyResponse = await fetch(proxyUrl);
-            if (!proxyResponse.ok) throw new Error(`Proxy error ${proxyResponse.status}`);
-            const proxyData = await proxyResponse.json();
-            const data = JSON.parse(proxyData.contents);
-            if (data.success === false) {
-                throw new Error(data.error?.info || 'API error occurred');
-            }
+            const data = await fetchWithProxy(targetUrl, proxy);
             return data;
-        } catch (proxyErr) {
-            throw new Error(proxyErr.message || 'Failed to fetch weather data');
+        } catch (err) {
+            lastError = err;
+            // If it's an API-level error (not a fetch error), throw immediately
+            if (err.message && !err.message.startsWith('Proxy error') && !err.message.includes('fetch')) {
+                throw err;
+            }
+            // Otherwise try next proxy
+            console.warn(`Proxy ${proxy} failed:`, err.message);
         }
     }
+
+    throw new Error(lastError?.message || 'Failed to fetch weather data. Please check your internet connection.');
 }
 
 /**
@@ -106,10 +127,11 @@ export async function lookupLocation(query) {
  * Utility: Get UV index label
  */
 export function getUVLabel(index) {
-    if (index <= 2) return { label: 'Low', color: '#57d94f' };
-    if (index <= 5) return { label: 'Moderate', color: '#e8cf2e' };
-    if (index <= 7) return { label: 'High', color: '#f5a623' };
-    if (index <= 10) return { label: 'Very High', color: '#e8433a' };
+    const i = parseInt(index) || 0;
+    if (i <= 2) return { label: 'Low', color: '#57d94f' };
+    if (i <= 5) return { label: 'Moderate', color: '#e8cf2e' };
+    if (i <= 7) return { label: 'High', color: '#f5a623' };
+    if (i <= 10) return { label: 'Very High', color: '#e8433a' };
     return { label: 'Extreme', color: '#9b59b6' };
 }
 
@@ -125,7 +147,7 @@ export function getAQILabel(index) {
         { label: 'Very Unhealthy', color: '#9b59b6', bg: 'rgba(155, 89, 182, 0.12)' },
         { label: 'Hazardous', color: '#6b1a1a', bg: 'rgba(107, 26, 26, 0.12)' },
     ];
-    return labels[Math.min(index - 1, 5)] || labels[0];
+    return labels[Math.min((parseInt(index) || 1) - 1, 5)] || labels[0];
 }
 
 /**
@@ -133,7 +155,7 @@ export function getAQILabel(index) {
  */
 export function getWindArrow(degree) {
     const directions = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
-    const index = Math.round(degree / 45) % 8;
+    const index = Math.round((parseInt(degree) || 0) / 45) % 8;
     return directions[index];
 }
 
@@ -141,7 +163,7 @@ export function getWindArrow(degree) {
  * Utility: Format hourly time from API (e.g., 0, 100, 200...)
  */
 export function formatHourlyTime(time) {
-    const t = parseInt(time);
+    const t = parseInt(time) || 0;
     const hours = Math.floor(t / 100);
     const ampm = hours < 12 ? 'AM' : 'PM';
     const displayHour = hours === 0 ? 12 : hours > 12 ? hours - 12 : hours;
